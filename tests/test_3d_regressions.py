@@ -1,5 +1,6 @@
 """Regression tests for the 3-D pipeline: checkpoints, stitching, slice order,
 patch splits and reporting."""
+import logging
 import os
 
 import numpy as np
@@ -318,14 +319,17 @@ def test_tta_mode_validated_and_stored():
         SegmentationTrainer(device="cpu", tta_mode="flips", metadata=meta)
 
 
-def test_run_inference_requires_unrecorded_settings(tmp_path):
+def test_run_inference_defaults_for_unrecorded_settings(tmp_path, caplog):
     from tomographia.models import Unet3D
     from tomographia.segmentation import run_inference
     _write_slices(np.zeros((16, 16, 16), np.uint16), tmp_path / "raw")
     torch.save(Unet3D(1, 1).state_dict(), tmp_path / "bare.bin")
-    with pytest.raises(ValueError, match="normalization"):
+    with caplog.at_level(logging.WARNING):
         run_inference(tmp_path / "raw", tmp_path / "bare.bin", tmp_path / "out",
                       patch_shape=(16, 16, 16))
+    assert "normalization" in caplog.text and "robust_minmax" in caplog.text
+    assert "threshold" in caplog.text
+    assert (tmp_path / "out" / "labeled_volume.npy").is_file()
     with pytest.raises(ValueError, match="padding"):
         run_inference(tmp_path / "raw", tmp_path / "bare.bin", tmp_path / "out",
                       patch_shape=(16, 16, 16), normalization="minmax", padding=8)

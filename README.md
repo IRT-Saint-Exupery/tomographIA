@@ -64,19 +64,19 @@ listed on the [Releases page](https://github.com/IRT-Saint-Exupery/tomographIA/r
 From PyPI:
 
 ```bash
-pip install "tomographia[torch]==0.1.1"
+pip install "tomographia[torch]==0.1.2"
 ```
 
 From the wheel attached to a release:
 
 ```bash
-pip install "tomographia[torch] @ https://github.com/IRT-Saint-Exupery/tomographIA/releases/download/v0.1.1/tomographia-0.1.1-py3-none-any.whl"
+pip install "tomographia[torch] @ https://github.com/IRT-Saint-Exupery/tomographIA/releases/download/v0.1.2/tomographia-0.1.2-py3-none-any.whl"
 ```
 
 Or from the tag's sources:
 
 ```bash
-pip install "tomographia[torch] @ git+https://github.com/IRT-Saint-Exupery/tomographIA.git@v0.1.1"
+pip install "tomographia[torch] @ git+https://github.com/IRT-Saint-Exupery/tomographIA.git@v0.1.2"
 ```
 
 Check the installed version with `python -c "import tomographia; print(tomographia.__version__)"`.
@@ -124,9 +124,13 @@ run_inference(
 patches are averaged as probabilities and thresholded once. The settings the
 model was trained and validated with are read from the checkpoint written by
 `SegmentationTrainer`: patch shape, normalisation, validation threshold,
-`min_size` and flip TTA. Passing a different value explicitly raises a warning;
-for a checkpoint that does not record the patch shape or the normalisation,
-both must be passed. `save_heatmap=True` keeps the probability map. The model
+`min_size` and flip TTA. Passing a different value explicitly raises a warning.
+A checkpoint that does not record them (weights-only files, including those saved
+before the public release, whose old layer names are converted on loading) falls
+back to `patch_shape=(64, 64, 64)`, `normalization="robust_minmax"`,
+`threshold=0.5`, no TTA and `min_size=1`, with a warning for each of the first
+three; pass the values the model was trained and validated with when you know
+them, the threshold in particular. `save_heatmap=True` keeps the probability map. The model
 is specific to the voxel size it was trained on (`patch_shape` is in voxels).
 With `min_file` / `max_file`, normalisation statistics come from those slices
 only (a warning is raised). The checkpoint is loaded
@@ -255,6 +259,71 @@ the window is left out, so choose the window on the matrix of the scan at hand.
 
 `classify_defects_logistic` raises if a model feature is missing from the table
 and replaces missing values (NaN) by the training median, with a warning.
+
+### Models from before the public release (deprecated)
+
+Segmentation checkpoints and logistic classifiers saved by the code that
+preceded the public release (0.1.0) can still be used, so that existing
+results can be reproduced. This support is **deprecated**: every use raises a
+`tomographia.LegacyModelWarning` (a `FutureWarning`) saying so, inference runs
+anyway, and the support will be removed in a future version. Retrain with the
+current code (`SegmentationTrainer`, `fit_classifier`) to stop using it.
+
+**Segmentation checkpoints.** Pre-release files name their layers
+`encoder_block_N.conv3d_block...`; they are renamed on loading (same weights,
+same outputs). These files store the weights only, so pass the settings the
+model was trained and validated with; otherwise `patch_shape=(64, 64, 64)`,
+`normalization="robust_minmax"` and `threshold=0.5` are used, with a warning.
+The threshold in particular should be the validated one.
+
+```python
+run_inference("ct_slices/", "old_model.bin", "outputs/seg",
+              patch_shape=(64, 64, 64), normalization="robust_minmax",
+              threshold=0.93, use_tta=True)       # values of that model's training
+```
+
+**Logistic classifiers.** A pre-release bundle (`{"model", "scaler",
+"features", "threshold", ...}`) was trained on descriptors that the current
+`compute_descriptors` no longer produces, so it must be applied to the table of
+`compute_legacy_descriptors`, which reproduces the pre-release computation:
+
+```python
+from tomographia.components import compute_legacy_descriptors
+
+df_old = compute_legacy_descriptors(cc, voxel_size=14.0, unit="um", grayscale_volume=gray)
+df_classified = classify_defects_logistic(df_old, "old_classifier.joblib")
+```
+
+As in the old code, missing values are set to 0 before the scaler. A table from
+`compute_descriptors` is refused: several of its columns have the same names
+but other definitions, and the classifier would silently give wrong answers.
+Checked on 1,942 components of a real scan: identical descriptors and identical
+pore / crack decisions to the pre-release code. A pickle saved with an older
+scikit-learn also triggers scikit-learn's own `InconsistentVersionWarning`.
+
+What differs between the two descriptor sets, and why (`λ0 ≥ λ1 ≥ λ2` are the
+eigenvalues of scikit-image's inertia tensor, in voxel units):
+
+| Descriptor | Pre-release (`compute_legacy_descriptors`) | Current (`compute_descriptors`) |
+|:--|:--|:--|
+| `elongation` | λ0/λ1, ≥ 1 | axis_mid/axis_major ∈ (0, 1], IBSI-style, in mm |
+| `flatness` | λ1/λ2 | axis_minor/axis_major ∈ (0, 1], IBSI-style, in mm |
+| `sphericity` | open-mesh area (see below), voxel-count volume; can exceed 1 | area and volume of the same closed mesh, ≤ 1 |
+| `ar_zx`, `ar_zy`, `ar_yx` | bounding-box ratios in voxels | in mm (equal for cubic voxels) |
+| `anisotropy` | 1 − λ2/λ0 | dropped: equals 1 − `r2` |
+| `r1`, `r2` | λ1/λ0, λ2/λ0 | dropped: with `elongation` and `flatness` these are all functions of the same two eigenvalue ratios |
+| `log_voxels` | ln(volume in mm³) | dropped: same information as `log_volume` (log10) |
+| `fill_frac`, `int_std_rel`, `log_volume` | same | same |
+
+The pre-release surface area ran marching cubes on each component's bounding
+box without padding, so the mesh was left open where the component touches its
+box: the area is under-estimated (often by half) and `sphericity` can exceed 1.
+A component that fills its bounding box (e.g. a full cube) gets no surface at
+all (NaN). `compute_legacy_descriptors` reproduces this on purpose, because the
+pre-release classifiers were trained on these values; `compute_descriptors`
+closes the mesh. The dropped descriptors carried no information that the
+current set lacks, so a classifier retrained with `fit_classifier` loses
+nothing.
 
 ### Unified dispatch API
 
@@ -706,6 +775,7 @@ tomographia-label-app                                                      # bro
 ```
 src/tomographia/
     _slices.py             # slice listing (natural order) and reading, shared by all readers
+    _legacy.py             # LegacyModelWarning (deprecated pre-release formats)
     segmentation/          # 3-D
         _io.py             # TIF loading, normalisation, small-component removal
         _dataset.py        # PatchedVolumeBig, SingleVolumeBig (inference patches)
@@ -715,6 +785,7 @@ src/tomographia/
         training.py        # SegmentationTrainer, SoftDiceLoss, FocalLoss
     components/
         pipeline2.py       # build_cc_mask, compute_descriptors, CANONICAL_FEATURES
+        legacy.py          # compute_legacy_descriptors (pre-release, deprecated)
         pipeline1.py       # close_image, cc_report (requires cc3d)
     classification/
         logistic.py        # fit_classifier, classify_defects_logistic, build_classified_volume
@@ -757,6 +828,7 @@ tests/
     test_evaluation.py      # metrics, temperature scaling, bootstrap
     test_labelling.py       # labelling session (no GUI)
     test_2d_regressions.py  # 2-D edge cases (thresholds, splits, BatchNorm, anchors)
+    test_legacy_models.py   # pre-release checkpoints, descriptors and classifiers
 viz/                        # logos
 ```
 

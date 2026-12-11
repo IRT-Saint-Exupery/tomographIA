@@ -91,11 +91,18 @@ def classify_defects_logistic(
 
     Missing (NaN / inf) feature values are replaced by the training median;
     a warning gives their number.
+
+    Bundles saved before the public release (``{"model", "scaler", "features",
+    "threshold", ...}``) are applied as that code did, on a table from
+    :func:`~tomographia.components.compute_legacy_descriptors` (checked):
+    missing values become 0, then the scaler and the model are applied.
     """
     b = _load_bundle(bundle)
     if "scaler" in b:
-        raise ValueError("This bundle was produced by an incompatible version; retrain it "
-                         "with fit_classifier")
+        return _classify_legacy(df, b, threshold)
+    if "feature_range" not in b and "tomographia_version" not in b:
+        raise ValueError("Unrecognised classifier bundle: expected one written by fit_classifier "
+                         "(or a pre-release {'model', 'scaler', 'features', 'threshold'} bundle)")
     features = b["features"]
     thr = float(b["threshold"] if threshold is None else threshold)
 
@@ -126,6 +133,42 @@ def classify_defects_logistic(
                                "[%.3g, %.3g]; check units and preprocessing", f,
                                100 * out_frac, lo, hi)
     proba = b["model"].predict_proba(X)[:, 1]
+    pred = (proba >= thr).astype(int)
+    out["cls_proba"] = proba
+    out["cls_pred"] = pred
+    out["cls_label"] = np.where(pred == 1, "crack", "pore")
+    return out
+
+
+def _classify_legacy(df: pd.DataFrame, b: dict, threshold: Optional[float]) -> pd.DataFrame:
+    """Pre-release bundle {"model", "scaler", "features", "threshold"}, applied as the old code did:
+    NaN / inf -> 0, then the scaler, then the model, on compute_legacy_descriptors columns."""
+    from ..components.legacy import LEGACY_DESCRIPTOR_SET
+    features = list(b["features"])
+    if len(df) and ("descriptor_set" not in df.columns
+                    or not (df["descriptor_set"] == LEGACY_DESCRIPTOR_SET).all()):
+        raise ValueError(
+            "This classifier was saved before the public release and expects the pre-release "
+            "descriptors: compute them with tomographia.components.compute_legacy_descriptors "
+            "(several columns of compute_descriptors share their names but not their "
+            "definitions, e.g. sphericity, elongation, flatness)")
+    missing = [f for f in features if f not in df.columns]
+    if missing:
+        raise KeyError(f"Descriptor table lacks the model features {missing}")
+    from .._legacy import warn_legacy
+    warn_legacy("This classifier", "train a new one with fit_classifier on descriptors from "
+                "compute_descriptors (README, 'Step 3: Train a logistic classifier')")
+    logger.info("Pre-release classifier: missing feature values are set to 0, as in the code "
+                "it was trained with")
+    thr = float(b["threshold"] if threshold is None else threshold)
+    out = df.copy()
+    if len(df) == 0:
+        out["cls_proba"] = pd.Series(dtype=float)
+        out["cls_pred"] = pd.Series(dtype=int)
+        out["cls_label"] = pd.Series(dtype=object)
+        return out
+    X = np.nan_to_num(df[features].to_numpy(dtype=float), nan=0.0, posinf=0.0, neginf=0.0)
+    proba = b["model"].predict_proba(b["scaler"].transform(X))[:, 1]
     pred = (proba >= thr).astype(int)
     out["cls_proba"] = proba
     out["cls_pred"] = pred

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 from pathlib import Path
 from typing import Any, Callable, Dict, Optional, Tuple, Union
 
@@ -19,6 +20,35 @@ logger = logging.getLogger(__name__)
 
 _PREFIXES = ("module.", "_orig_mod.")
 
+#: Used by :func:`run_inference` when neither the call nor the checkpoint gives
+#: a value (pre-release checkpoints store weights only); a warning is logged.
+DEFAULT_PATCH_SHAPE = (64, 64, 64)
+DEFAULT_NORMALIZATION = "robust_minmax"
+
+#: Layer names of checkpoints written before the public release
+#: (``encoder_block_0.conv3d_block.conv3d_module_a...``), renamed to the
+#: current :class:`~tomographia.models.unet.Unet3D` names. Same weights,
+#: same architecture: only the names changed.
+_LEGACY_RENAMES = (
+    (re.compile(r"^encoder_block_(\d+)\.conv3d_block\."), r"enc\1.conv."),
+    (re.compile(r"^decoder_block_(\d+)\.conv3d_block\."), r"dec\1.conv."),
+    (re.compile(r"^decoder_block_(\d+)\.deconv3d_block\."), r"dec\1.up."),
+    (re.compile(r"^bridge\.conv3d_module_"), "bridge."),
+    (re.compile(r"\.conv3d_module_"), "."),
+    (re.compile(r"^segmenter\.0\."), "segmenter."),
+)
+
+
+def _is_legacy_state(state: Dict[str, Any]) -> bool:
+    return any(k.startswith(("encoder_block_", "decoder_block_", "bridge.conv3d_module_"))
+               for k in state)
+
+
+def _rename_legacy_key(k: str) -> str:
+    for pattern, repl in _LEGACY_RENAMES:
+        k = pattern.sub(repl, k)
+    return k
+
 
 def load_segmentation_checkpoint(
     model: torch.nn.Module,
@@ -32,8 +62,15 @@ def load_segmentation_checkpoint(
     :meth:`~tomographia.segmentation.SegmentationTrainer.save_model`
     (``{"state_dict": ..., "threshold": ..., ...}``), a ``{"model": ...}``
     dict, or a bare state dict.  ``module.`` (DataParallel) and ``_orig_mod.``
-    (``torch.compile``) prefixes are stripped.  Loading is **strict**: missing
+    (``torch.compile``) prefixes are stripped, and checkpoints from before the
+    public release (layer names ``encoder_block_N.conv3d_block...``) are
+    renamed to the current layer names.  Loading is **strict**: missing
     or unexpected keys and shape mismatches raise.
+
+    Pre-release checkpoints store weights only: :func:`run_inference` then
+    falls back to :data:`DEFAULT_PATCH_SHAPE`, :data:`DEFAULT_NORMALIZATION`
+    and a 0.5 threshold, with a warning; pass the values the model was trained
+    and validated with when you know them.
 
     Raises
     ------
@@ -61,6 +98,12 @@ def load_segmentation_checkpoint(
             if k.startswith(p):
                 k = k[len(p):]
         clean[k] = v
+    if _is_legacy_state(clean):
+        from .._legacy import warn_legacy
+        warn_legacy(f"Segmentation checkpoint {path.name}",
+                    "retrain it with SegmentationTrainer (its checkpoints also store the patch "
+                    "shape, normalisation and threshold)")
+        clean = {_rename_legacy_key(k): v for k, v in clean.items()}
     model.load_state_dict(clean, strict=True)
     return meta
 
@@ -183,8 +226,9 @@ def run_inference(
                            "with (%r)", name, given, stored)
         return given
 
-    patch_shape = tuple(int(p) for p in _setting("patch_shape", patch_shape, None, True))
-    normalization = _setting("normalization", normalization, None, True)
+    patch_shape = tuple(int(p) for p in _setting("patch_shape", patch_shape,
+                                                 DEFAULT_PATCH_SHAPE, True))
+    normalization = _setting("normalization", normalization, DEFAULT_NORMALIZATION, True)
     threshold = float(_setting("threshold", threshold, 0.5, True))
     min_size = int(_setting("min_size", min_size, 1, False))
     use_tta = bool(_setting("use_tta", use_tta, False, False))

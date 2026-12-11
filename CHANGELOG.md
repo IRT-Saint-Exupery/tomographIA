@@ -4,6 +4,31 @@ All notable changes to this project will be documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and the project uses [Semantic Versioning](https://semver.org/).
 
+## [0.1.2] - 2026-12-11
+
+### Added
+
+- Models and classifiers saved before the public release can be used again.
+  They are deprecated: each use raises a `tomographia.LegacyModelWarning`
+  (inference still runs), and this support will be removed in a future version.
+  - `load_segmentation_checkpoint` / `run_inference` map the old layer names
+    (`encoder_block_N.conv3d_block...`) to the current ones (same weights,
+    same outputs).
+  - `compute_legacy_descriptors` reproduces the pre-release descriptors,
+    including `anisotropy`, `r1`, `r2` and `log_voxels`, and the old
+    definitions of `sphericity` (open mesh), `elongation`, `flatness` and the
+    bounding-box ratios. `classify_defects_logistic` applies a pre-release
+    bundle (`{"model", "scaler", ...}`) on that table as the old code did, and
+    refuses tables from `compute_descriptors`, whose columns share names but
+    not definitions. Checked on 1,942 components of a real volume: identical
+    descriptors and pore / crack decisions.
+
+### Changed
+
+- `run_inference` falls back to `patch_shape=(64, 64, 64)` and
+  `normalization="robust_minmax"` (with a warning) when neither the call nor the
+  checkpoint gives them, instead of raising.
+
 ## [0.1.1] - 2026-11-25
 
 First release published to PyPI (`pip install tomographia`). No code changes
